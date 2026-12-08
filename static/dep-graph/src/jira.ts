@@ -87,32 +87,71 @@ const issueLinks = (issue: Issue): ParsedLink[] =>
     .map((l) => parseLink(issue.key, l))
     .filter((l): l is ParsedLink => l !== undefined);
 
+const longer = (a: string[], b: string[]): string[] =>
+  b.length > a.length ? b : a;
+
+// Tarjan's algorithm, sinks first
+const stronglyConnectedComponents = (
+  outgoing: Map<string, EdgeDefinition[]>,
+): string[][] => {
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const found: string[][] = [];
+
+  const visit = (node: string): void => {
+    index.set(node, index.size);
+    low.set(node, index.get(node)!);
+    stack.push(node);
+    onStack.add(node);
+
+    (outgoing.get(node) ?? []).forEach(({ data: { target } }) => {
+      if (!index.has(target)) {
+        visit(target);
+        low.set(node, Math.min(low.get(node)!, low.get(target)!));
+      } else if (onStack.has(target)) {
+        low.set(node, Math.min(low.get(node)!, index.get(target)!));
+      }
+    });
+
+    if (low.get(node) === index.get(node)) {
+      const component = stack.splice(stack.lastIndexOf(node));
+      component.forEach((n) => onStack.delete(n));
+      found.push(component);
+    }
+  };
+
+  [...outgoing.keys()].forEach((n) => index.has(n) || visit(n));
+  return found;
+};
+
+// Longest path, ignoring edges inside a cycle
 const longestPath = (edges: EdgeDefinition[]): Set<string> => {
   const outgoing = edges.reduce(
     (m, e) => m.set(e.data.source, [...(m.get(e.data.source) ?? []), e]),
     new Map<string, EdgeDefinition[]>(),
   );
-  const memo = new Map<string, string[]>();
-
-  const from = (node: string, stack: Set<string>): string[] => {
-    const cached = memo.get(node);
-    if (cached) {
-      return cached;
-    }
-    const onStack = new Set([...stack, node]);
-    const best = (outgoing.get(node) ?? [])
-      .filter((e) => !onStack.has(e.data.target))
-      .map((e) => [e.data.id!, ...from(e.data.target, onStack)])
-      .reduce((a, b) => (b.length > a.length ? b : a), [] as string[]);
-    memo.set(node, best);
-    return best;
-  };
-
-  return new Set(
-    [...outgoing.keys()]
-      .map((n) => from(n, new Set()))
-      .reduce((a, b) => (b.length > a.length ? b : a), [] as string[]),
+  const components = stronglyConnectedComponents(outgoing);
+  const componentOf = new Map(
+    components.flatMap((c, i) => c.map((n) => [n, i])),
   );
+  const inCycle = (e: EdgeDefinition): boolean =>
+    componentOf.get(e.data.source) === componentOf.get(e.data.target);
+
+  const paths = components.flat().reduce(
+    (acc, node) =>
+      acc.set(
+        node,
+        (outgoing.get(node) ?? [])
+          .filter((e) => !inCycle(e))
+          .map((e) => [e.data.id!, ...acc.get(e.data.target)!])
+          .reduce(longer, []),
+      ),
+    new Map<string, string[]>(),
+  );
+
+  return new Set([...paths.values()].reduce(longer, []));
 };
 
 const criticalEdges = (
