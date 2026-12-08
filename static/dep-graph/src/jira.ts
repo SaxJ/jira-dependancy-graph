@@ -171,10 +171,13 @@ const toElements = (
   };
 };
 
-const getEpicIssues = async (epicKey: string): Promise<Issue[]> => {
+const getEpicIssues = async (
+  epicKey: string,
+  fields: string[],
+): Promise<Issue[]> => {
   const epicResponse = await requestJira(`/rest/api/3/search/jql`, {
     body: JSON.stringify({
-      fields: ["*navigable"],
+      fields,
       jql: `parentEpic = ${epicKey} OR parent = ${epicKey}`,
       maxResults: 100,
     }),
@@ -204,11 +207,14 @@ const chunk = <T>(xs: T[], size: number): T[][] =>
     xs.slice(i * size, (i + 1) * size),
   );
 
-const bulkFetch = async (keys: string[]): Promise<Issue[]> => {
+const bulkFetch = async (
+  keys: string[],
+  fields: string[],
+): Promise<Issue[]> => {
   try {
     const response = await postJson(`/rest/api/3/issue/bulkfetch`, {
       issueIdsOrKeys: keys,
-      fields: ["*navigable"],
+      fields,
     });
     return response.ok ? (await response.json()).issues : [];
   } catch (e) {
@@ -217,13 +223,29 @@ const bulkFetch = async (keys: string[]): Promise<Issue[]> => {
   }
 };
 
-const getIssues = async (keys: string[]): Promise<Issue[]> =>
-  (await Promise.all(chunk(keys, 100).map(bulkFetch))).flat();
+const getIssues = async (keys: string[], fields: string[]): Promise<Issue[]> =>
+  (await Promise.all(chunk(keys, 100).map((c) => bulkFetch(c, fields)))).flat();
+
+const issueFields = async (): Promise<string[]> => {
+  const response = await requestJira(`/rest/api/3/field`);
+  const all: { id: string; name: string }[] = response.ok
+    ? await response.json()
+    : [];
+  return [
+    "status",
+    "issuetype",
+    "issuelinks",
+    ...all.filter((f) => f.name === "Flagged").map((f) => f.id),
+  ];
+};
 
 const isEpic = (issue: Issue): boolean =>
   issue.fields.issuetype.name === "Epic";
 
-const traverseIssues = async (roots: Issue[]): Promise<Issue[]> => {
+const traverseIssues = async (
+  roots: Issue[],
+  fields: string[],
+): Promise<Issue[]> => {
   const visit = async (
     frontier: Issue[],
     seen: Set<string>,
@@ -236,7 +258,7 @@ const traverseIssues = async (roots: Issue[]): Promise<Issue[]> => {
       return found;
     }
 
-    const fetched = await getIssues(next);
+    const fetched = await getIssues(next, fields);
 
     return visit(fetched, new Set([...seen, ...next]), [...found, ...fetched]);
   };
@@ -247,10 +269,13 @@ const traverseIssues = async (roots: Issue[]): Promise<Issue[]> => {
 export const makeGraph = async (
   rootKey: string,
 ): Promise<ElementsDefinition> => {
-  const roots = await getIssues([rootKey]);
+  const [fields, roots] = await Promise.all([
+    issueFields(),
+    getIssues([rootKey], ["*navigable"]),
+  ]);
   const issues = roots.some(isEpic)
-    ? await getEpicIssues(rootKey)
-    : await traverseIssues(roots);
+    ? await getEpicIssues(rootKey, fields)
+    : await traverseIssues(roots, fields);
 
   return toElements(
     issues.map((i) => parseIssue(i, rootKey)),
