@@ -9,12 +9,8 @@ interface IssueLink {
   type: {
     name: string;
   };
-  inwardIssue?: {
-    key: string;
-  };
-  outwardIssue?: {
-    key: string;
-  };
+  inwardIssue?: LinkedIssue;
+  outwardIssue?: LinkedIssue;
 }
 
 interface IssueStatus {
@@ -24,10 +20,18 @@ interface IssueStatus {
   };
 }
 
+interface LinkedIssue {
+  key: string;
+  fields: {
+    status: IssueStatus;
+  };
+}
+
 interface Issue {
   key: string;
   fields: {
     status: IssueStatus;
+    issuetype: { name: string };
     issuelinks: IssueLink[];
   };
 }
@@ -36,7 +40,7 @@ interface ParsedLink {
   type: string;
   dir: "in" | "out";
   root: string;
-  other: string;
+  other: LinkedIssue;
 }
 
 export interface ParsedIssue {
@@ -47,10 +51,10 @@ export interface ParsedIssue {
   isRoot: boolean;
 }
 
+const BLOCKS = "Blocks";
+
 const parseLink = (root: string, link: IssueLink): ParsedLink | undefined => {
-  const other = link.inwardIssue
-    ? link.inwardIssue.key
-    : link.outwardIssue?.key;
+  const other = link.inwardIssue ?? link.outwardIssue;
 
   if (!other) {
     return undefined;
@@ -64,13 +68,13 @@ const parseLink = (root: string, link: IssueLink): ParsedLink | undefined => {
   };
 };
 
-const isFlagged = (issue: Issue): boolean =>
+const isFlagged = (issue: LinkedIssue): boolean =>
   Object.entries(issue.fields).some(
     ([key, val]) =>
       key.includes("custom") && JSON.stringify(val).includes("Impediment"),
   );
 
-const parseIssue = (issue: Issue, rootKey: string): ParsedIssue => ({
+const parseIssue = (issue: LinkedIssue, rootKey: string): ParsedIssue => ({
   key: issue.key,
   status: issue.fields.status.name,
   colour: issue.fields.status.statusCategory?.colorName ?? "",
@@ -78,45 +82,76 @@ const parseIssue = (issue: Issue, rootKey: string): ParsedIssue => ({
   isRoot: issue.key === rootKey,
 });
 
-const unknownIssue = (key: string): ParsedIssue => ({
-  key,
-  status: "",
-  colour: "",
-  flagged: false,
-  isRoot: false,
-});
-
 const issueLinks = (issue: Issue): ParsedLink[] =>
   issue.fields.issuelinks
     .map((l) => parseLink(issue.key, l))
     .filter((l): l is ParsedLink => l !== undefined);
 
+const longer = (a: string[], b: string[]): string[] =>
+  b.length > a.length ? b : a;
+
+// Tarjan's algorithm, sinks first
+const stronglyConnectedComponents = (
+  outgoing: Map<string, EdgeDefinition[]>,
+): string[][] => {
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const found: string[][] = [];
+
+  const visit = (node: string): void => {
+    index.set(node, index.size);
+    low.set(node, index.get(node)!);
+    stack.push(node);
+    onStack.add(node);
+
+    (outgoing.get(node) ?? []).forEach(({ data: { target } }) => {
+      if (!index.has(target)) {
+        visit(target);
+        low.set(node, Math.min(low.get(node)!, low.get(target)!));
+      } else if (onStack.has(target)) {
+        low.set(node, Math.min(low.get(node)!, index.get(target)!));
+      }
+    });
+
+    if (low.get(node) === index.get(node)) {
+      const component = stack.splice(stack.lastIndexOf(node));
+      component.forEach((n) => onStack.delete(n));
+      found.push(component);
+    }
+  };
+
+  [...outgoing.keys()].forEach((n) => index.has(n) || visit(n));
+  return found;
+};
+
+// Longest path, ignoring edges inside a cycle
 const longestPath = (edges: EdgeDefinition[]): Set<string> => {
   const outgoing = edges.reduce(
     (m, e) => m.set(e.data.source, [...(m.get(e.data.source) ?? []), e]),
     new Map<string, EdgeDefinition[]>(),
   );
-  const memo = new Map<string, string[]>();
-
-  const from = (node: string, stack: Set<string>): string[] => {
-    const cached = memo.get(node);
-    if (cached) {
-      return cached;
-    }
-    const onStack = new Set([...stack, node]);
-    const best = (outgoing.get(node) ?? [])
-      .filter((e) => !onStack.has(e.data.target))
-      .map((e) => [e.data.id!, ...from(e.data.target, onStack)])
-      .reduce((a, b) => (b.length > a.length ? b : a), [] as string[]);
-    memo.set(node, best);
-    return best;
-  };
-
-  return new Set(
-    [...outgoing.keys()]
-      .map((n) => from(n, new Set()))
-      .reduce((a, b) => (b.length > a.length ? b : a), [] as string[]),
+  const components = stronglyConnectedComponents(outgoing);
+  const componentOf = new Map(
+    components.flatMap((c, i) => c.map((n) => [n, i])),
   );
+  const inCycle = (e: EdgeDefinition): boolean =>
+    componentOf.get(e.data.source) === componentOf.get(e.data.target);
+
+  const paths = components.flat().reduce(
+    (acc, node) =>
+      acc.set(
+        node,
+        (outgoing.get(node) ?? [])
+          .filter((e) => !inCycle(e))
+          .map((e) => [e.data.id!, ...acc.get(e.data.target)!])
+          .reduce(longer, []),
+      ),
+    new Map<string, string[]>(),
+  );
+
+  return new Set([...paths.values()].reduce(longer, []));
 };
 
 const criticalEdges = (
@@ -129,38 +164,39 @@ const criticalEdges = (
   return longestPath(
     edges.filter(
       (e) =>
-        e.data.label === "Blocks" &&
+        e.data.label === BLOCKS &&
         !done.has(e.data.source) &&
         !done.has(e.data.target),
     ),
   );
 };
 
-const toElements = (
-  issues: ParsedIssue[],
-  links: ParsedLink[],
-): ElementsDefinition => {
-  const outLinks = links.filter((l) => l.dir === "out");
-  const known = new Set(issues.map((i) => i.key));
-  const missing = [
-    ...new Set(
-      outLinks.flatMap((l) => [l.root, l.other]).filter((k) => !known.has(k)),
-    ),
-  ].map(unknownIssue);
+const toEdge = ({ type, dir, root, other }: ParsedLink): EdgeDefinition => {
+  const [source, target] =
+    dir === "out" ? [root, other.key] : [other.key, root];
+  return {
+    data: { id: `${source}_${type}_${target}`, source, target, label: type },
+  };
+};
 
-  const nodes: NodeDefinition[] = [...issues, ...missing].map((i) => ({
+const toElements = (issues: Issue[], rootKey: string): ElementsDefinition => {
+  const links = issues.flatMap(issueLinks);
+  const known = new Set(issues.map((i) => i.key));
+  const linkedOnly = links.map((l) => l.other).filter((o) => !known.has(o.key));
+  const parsed = [
+    ...new Map(
+      [...issues, ...linkedOnly].map((i) => [i.key, parseIssue(i, rootKey)]),
+    ).values(),
+  ];
+
+  const nodes: NodeDefinition[] = parsed.map((i) => ({
     data: { id: i.key, ...i },
   }));
 
-  const edges: EdgeDefinition[] = outLinks.map((l) => ({
-    data: {
-      id: `${l.root}_${l.type}_${l.other}`,
-      source: l.root,
-      target: l.other,
-      label: l.type,
-    },
-  }));
-  const critical = criticalEdges(issues, edges);
+  const edges = [
+    ...new Map(links.map(toEdge).map((e) => [e.data.id, e])).values(),
+  ];
+  const critical = criticalEdges(parsed, edges);
 
   return {
     nodes,
@@ -170,76 +206,117 @@ const toElements = (
   };
 };
 
-const getEpicIssues = async (epicKey: string): Promise<Issue[]> => {
-  const epicResponse = await requestJira(`/rest/api/3/search/jql`, {
-    body: JSON.stringify({
-      fields: ["*navigable"],
-      jql: `parentEpic = ${epicKey} OR parent = ${epicKey}`,
-      maxResults: 100,
-    }),
+const postJson = (path: string, body: unknown) =>
+  requestJira(path, {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
     },
+    body: JSON.stringify(body),
   });
-  const epic = await epicResponse.json();
 
-  return epic.issues;
-};
+const chunk = <T>(xs: T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(xs.length / size) }, (_, i) =>
+    xs.slice(i * size, (i + 1) * size),
+  );
 
-const getIssue = async (key: string): Promise<Issue | undefined> => {
+const bulkFetch = async (
+  keys: string[],
+  fields: string[],
+): Promise<Issue[]> => {
   try {
-    const response = await requestJira(`/rest/api/3/issue/${key}`);
-    return response.ok ? await response.json() : undefined;
+    const response = await postJson(`/rest/api/3/issue/bulkfetch`, {
+      issueIdsOrKeys: keys,
+      fields,
+    });
+    return response.ok ? (await response.json()).issues : [];
   } catch (e) {
     console.log(e);
-    return undefined;
+    return [];
   }
 };
 
-const issueIsEpic = async (key: string): Promise<boolean> => {
-  const issueResponse = await requestJira(
-    `/rest/api/3/issue/${key}?fields=issuetype`,
-  );
-  const issue = await issueResponse.json();
-  return issue.fields.issuetype.name === "Epic";
+const getIssues = async (keys: string[], fields: string[]): Promise<Issue[]> =>
+  (await Promise.all(chunk(keys, 100).map((c) => bulkFetch(c, fields)))).flat();
+
+const issueFields = async (): Promise<string[]> => {
+  const response = await requestJira(`/rest/api/3/field`);
+  const all: { id: string; name: string }[] = response.ok
+    ? await response.json()
+    : [];
+  return [
+    "status",
+    "issuetype",
+    "issuelinks",
+    ...all.filter((f) => f.name === "Flagged").map((f) => f.id),
+  ];
 };
 
-const traverseIssues = async (rootKey: string): Promise<Issue[]> => {
+const getEpicIssues = async (
+  epicKey: string,
+  fields: string[],
+  nextPageToken?: string,
+): Promise<Issue[]> => {
+  const response = await postJson(`/rest/api/3/search/jql`, {
+    fields,
+    jql: `parentEpic = ${epicKey} OR parent = ${epicKey}`,
+    maxResults: 100,
+    nextPageToken,
+  });
+  const page = await response.json();
+
+  return page.nextPageToken
+    ? [
+        ...page.issues,
+        ...(await getEpicIssues(epicKey, fields, page.nextPageToken)),
+      ]
+    : page.issues;
+};
+
+const isEpic = (issue: Issue): boolean =>
+  issue.fields.issuetype.name === "Epic";
+
+const traverseIssues = async (
+  roots: Issue[],
+  fields: string[],
+): Promise<Issue[]> => {
   const visit = async (
-    frontier: string[],
-    seen: Map<string, Issue | undefined>,
+    frontier: Issue[],
+    seen: Set<string>,
+    found: Issue[],
   ): Promise<Issue[]> => {
-    const next = [...new Set(frontier)].filter((k) => !seen.has(k));
+    const next = [
+      ...new Set(
+        frontier.flatMap((i) =>
+          issueLinks(i)
+            .filter((l) => l.type === BLOCKS)
+            .map((l) => l.other.key),
+        ),
+      ),
+    ].filter((k) => !seen.has(k));
     if (next.length === 0) {
-      return [...seen.values()].filter((i): i is Issue => i !== undefined);
+      return found;
     }
 
-    const fetched = await Promise.all(next.map(getIssue));
-    const nextSeen = new Map([
-      ...seen,
-      ...next.map((k, idx) => [k, fetched[idx]] as const),
-    ]);
+    const fetched = await getIssues(next, fields);
 
-    return visit(
-      fetched.flatMap((i) => (i ? issueLinks(i).map((l) => l.other) : [])),
-      nextSeen,
-    );
+    return visit(fetched, new Set([...seen, ...next]), [...found, ...fetched]);
   };
 
-  return visit([rootKey], new Map());
+  return visit(roots, new Set(roots.map((i) => i.key)), roots);
 };
 
 export const makeGraph = async (
   rootKey: string,
 ): Promise<ElementsDefinition> => {
-  const issues = (await issueIsEpic(rootKey))
-    ? await getEpicIssues(rootKey)
-    : await traverseIssues(rootKey);
+  const [fields, roots] = await Promise.all([
+    issueFields(),
+    getIssues([rootKey], ["*navigable"]),
+  ]);
+  const issues = roots.some(isEpic)
+    ? await getEpicIssues(rootKey, fields)
+    : await traverseIssues(roots, fields);
 
-  return toElements(
-    issues.map((i) => parseIssue(i, rootKey)),
-    issues.flatMap(issueLinks),
-  );
+  return toElements(issues, rootKey);
 };

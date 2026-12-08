@@ -1,4 +1,4 @@
-import { invoke, router, view } from "@forge/bridge";
+import { router, view } from "@forge/bridge";
 import cytoscape from "cytoscape";
 import dagre from "cytoscape-dagre";
 import type { NodeSingular } from "cytoscape";
@@ -92,8 +92,8 @@ const buildStyle = (): cytoscape.StylesheetJson => {
 
 const container = document.getElementById("graph")!;
 
-Promise.all([invoke("getKey"), view.theme.enable()]).then(async ([issueKey]) => {
-  const elements = await makeGraph(issueKey as string);
+Promise.all([view.getContext(), view.theme.enable()]).then(async ([context]) => {
+  const elements = await makeGraph(context.extension.issue.key);
   container.textContent = "";
   container.classList.remove("loading");
 
