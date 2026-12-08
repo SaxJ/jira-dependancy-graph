@@ -9,18 +9,21 @@ interface IssueLink {
   type: {
     name: string;
   };
-  inwardIssue?: {
-    key: string;
-  };
-  outwardIssue?: {
-    key: string;
-  };
+  inwardIssue?: LinkedIssue;
+  outwardIssue?: LinkedIssue;
 }
 
 interface IssueStatus {
   name: string;
   statusCategory?: {
     colorName: string;
+  };
+}
+
+interface LinkedIssue {
+  key: string;
+  fields: {
+    status: IssueStatus;
   };
 }
 
@@ -37,7 +40,7 @@ interface ParsedLink {
   type: string;
   dir: "in" | "out";
   root: string;
-  other: string;
+  other: LinkedIssue;
 }
 
 export interface ParsedIssue {
@@ -49,9 +52,7 @@ export interface ParsedIssue {
 }
 
 const parseLink = (root: string, link: IssueLink): ParsedLink | undefined => {
-  const other = link.inwardIssue
-    ? link.inwardIssue.key
-    : link.outwardIssue?.key;
+  const other = link.inwardIssue ?? link.outwardIssue;
 
   if (!other) {
     return undefined;
@@ -65,26 +66,18 @@ const parseLink = (root: string, link: IssueLink): ParsedLink | undefined => {
   };
 };
 
-const isFlagged = (issue: Issue): boolean =>
+const isFlagged = (issue: LinkedIssue): boolean =>
   Object.entries(issue.fields).some(
     ([key, val]) =>
       key.includes("custom") && JSON.stringify(val).includes("Impediment"),
   );
 
-const parseIssue = (issue: Issue, rootKey: string): ParsedIssue => ({
+const parseIssue = (issue: LinkedIssue, rootKey: string): ParsedIssue => ({
   key: issue.key,
   status: issue.fields.status.name,
   colour: issue.fields.status.statusCategory?.colorName ?? "",
   flagged: isFlagged(issue),
   isRoot: issue.key === rootKey,
-});
-
-const unknownIssue = (key: string): ParsedIssue => ({
-  key,
-  status: "",
-  colour: "",
-  flagged: false,
-  isRoot: false,
 });
 
 const issueLinks = (issue: Issue): ParsedLink[] =>
@@ -138,29 +131,31 @@ const criticalEdges = (
 };
 
 const toEdge = ({ type, dir, root, other }: ParsedLink): EdgeDefinition => {
-  const [source, target] = dir === "out" ? [root, other] : [other, root];
+  const [source, target] =
+    dir === "out" ? [root, other.key] : [other.key, root];
   return {
     data: { id: `${source}_${type}_${target}`, source, target, label: type },
   };
 };
 
-const toElements = (
-  issues: ParsedIssue[],
-  links: ParsedLink[],
-): ElementsDefinition => {
+const toElements = (issues: Issue[], rootKey: string): ElementsDefinition => {
+  const links = issues.flatMap(issueLinks);
   const known = new Set(issues.map((i) => i.key));
-  const missing = [
-    ...new Set(links.map((l) => l.other).filter((k) => !known.has(k))),
-  ].map(unknownIssue);
+  const linkedOnly = links.map((l) => l.other).filter((o) => !known.has(o.key));
+  const parsed = [
+    ...new Map(
+      [...issues, ...linkedOnly].map((i) => [i.key, parseIssue(i, rootKey)]),
+    ).values(),
+  ];
 
-  const nodes: NodeDefinition[] = [...issues, ...missing].map((i) => ({
+  const nodes: NodeDefinition[] = parsed.map((i) => ({
     data: { id: i.key, ...i },
   }));
 
   const edges = [
     ...new Map(links.map(toEdge).map((e) => [e.data.id, e])).values(),
   ];
-  const critical = criticalEdges(issues, edges);
+  const critical = criticalEdges(parsed, edges);
 
   return {
     nodes,
@@ -251,7 +246,9 @@ const traverseIssues = async (
     found: Issue[],
   ): Promise<Issue[]> => {
     const next = [
-      ...new Set(frontier.flatMap((i) => issueLinks(i).map((l) => l.other))),
+      ...new Set(
+        frontier.flatMap((i) => issueLinks(i).map((l) => l.other.key)),
+      ),
     ].filter((k) => !seen.has(k));
     if (next.length === 0) {
       return found;
@@ -276,8 +273,5 @@ export const makeGraph = async (
     ? await getEpicIssues(rootKey, fields)
     : await traverseIssues(roots, fields);
 
-  return toElements(
-    issues.map((i) => parseIssue(i, rootKey)),
-    issues.flatMap(issueLinks),
-  );
+  return toElements(issues, rootKey);
 };
