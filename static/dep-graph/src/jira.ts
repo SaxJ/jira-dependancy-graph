@@ -137,30 +137,29 @@ const criticalEdges = (
   );
 };
 
+const toEdge = ({ type, dir, root, other }: ParsedLink): EdgeDefinition => {
+  const [source, target] = dir === "out" ? [root, other] : [other, root];
+  return {
+    data: { id: `${source}_${type}_${target}`, source, target, label: type },
+  };
+};
+
 const toElements = (
   issues: ParsedIssue[],
   links: ParsedLink[],
 ): ElementsDefinition => {
-  const outLinks = links.filter((l) => l.dir === "out");
   const known = new Set(issues.map((i) => i.key));
   const missing = [
-    ...new Set(
-      outLinks.flatMap((l) => [l.root, l.other]).filter((k) => !known.has(k)),
-    ),
+    ...new Set(links.map((l) => l.other).filter((k) => !known.has(k))),
   ].map(unknownIssue);
 
   const nodes: NodeDefinition[] = [...issues, ...missing].map((i) => ({
     data: { id: i.key, ...i },
   }));
 
-  const edges: EdgeDefinition[] = outLinks.map((l) => ({
-    data: {
-      id: `${l.root}_${l.type}_${l.other}`,
-      source: l.root,
-      target: l.other,
-      label: l.type,
-    },
-  }));
+  const edges = [
+    ...new Map(links.map(toEdge).map((e) => [e.data.id, e])).values(),
+  ];
   const critical = criticalEdges(issues, edges);
 
   return {
