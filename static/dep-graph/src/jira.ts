@@ -188,15 +188,36 @@ const getEpicIssues = async (epicKey: string): Promise<Issue[]> => {
   return epic.issues;
 };
 
-const getIssue = async (key: string): Promise<Issue | undefined> => {
+const postJson = (path: string, body: unknown) =>
+  requestJira(path, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+const chunk = <T>(xs: T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(xs.length / size) }, (_, i) =>
+    xs.slice(i * size, (i + 1) * size),
+  );
+
+const bulkFetch = async (keys: string[]): Promise<Issue[]> => {
   try {
-    const response = await requestJira(`/rest/api/3/issue/${key}`);
-    return response.ok ? await response.json() : undefined;
+    const response = await postJson(`/rest/api/3/issue/bulkfetch`, {
+      issueIdsOrKeys: keys,
+      fields: ["*navigable"],
+    });
+    return response.ok ? (await response.json()).issues : [];
   } catch (e) {
     console.log(e);
-    return undefined;
+    return [];
   }
 };
+
+const getIssues = async (keys: string[]): Promise<Issue[]> =>
+  (await Promise.all(chunk(keys, 100).map(bulkFetch))).flat();
 
 const issueIsEpic = async (key: string): Promise<boolean> => {
   const issueResponse = await requestJira(
@@ -209,26 +230,24 @@ const issueIsEpic = async (key: string): Promise<boolean> => {
 const traverseIssues = async (rootKey: string): Promise<Issue[]> => {
   const visit = async (
     frontier: string[],
-    seen: Map<string, Issue | undefined>,
+    seen: Set<string>,
+    found: Issue[],
   ): Promise<Issue[]> => {
     const next = [...new Set(frontier)].filter((k) => !seen.has(k));
     if (next.length === 0) {
-      return [...seen.values()].filter((i): i is Issue => i !== undefined);
+      return found;
     }
 
-    const fetched = await Promise.all(next.map(getIssue));
-    const nextSeen = new Map([
-      ...seen,
-      ...next.map((k, idx) => [k, fetched[idx]] as const),
-    ]);
+    const fetched = await getIssues(next);
 
     return visit(
-      fetched.flatMap((i) => (i ? issueLinks(i).map((l) => l.other) : [])),
-      nextSeen,
+      fetched.flatMap((i) => issueLinks(i).map((l) => l.other)),
+      new Set([...seen, ...next]),
+      [...found, ...fetched],
     );
   };
 
-  return visit([rootKey], new Map());
+  return visit([rootKey], new Set(), []);
 };
 
 export const makeGraph = async (
