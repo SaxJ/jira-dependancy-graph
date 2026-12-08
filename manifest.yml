@@ -12,14 +12,9 @@ permissions:
   scopes:
     - "read:jira-work"
 modules:
-  function:
-    - handler: index.handler
-      key: resolver
   jira:issuePanel:
     - icon: resource:logo;logo.svg
       key: issue-dep-graph
-      resolver:
-        function: resolver
       resource: main
       title: Issue Dependency Graph
       viewportSize: large
