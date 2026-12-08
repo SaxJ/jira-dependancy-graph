@@ -171,27 +171,6 @@ const toElements = (
   };
 };
 
-const getEpicIssues = async (
-  epicKey: string,
-  fields: string[],
-): Promise<Issue[]> => {
-  const epicResponse = await requestJira(`/rest/api/3/search/jql`, {
-    body: JSON.stringify({
-      fields,
-      jql: `parentEpic = ${epicKey} OR parent = ${epicKey}`,
-      maxResults: 100,
-    }),
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
-  });
-  const epic = await epicResponse.json();
-
-  return epic.issues;
-};
-
 const postJson = (path: string, body: unknown) =>
   requestJira(path, {
     method: "POST",
@@ -237,6 +216,27 @@ const issueFields = async (): Promise<string[]> => {
     "issuelinks",
     ...all.filter((f) => f.name === "Flagged").map((f) => f.id),
   ];
+};
+
+const getEpicIssues = async (
+  epicKey: string,
+  fields: string[],
+  nextPageToken?: string,
+): Promise<Issue[]> => {
+  const response = await postJson(`/rest/api/3/search/jql`, {
+    fields,
+    jql: `parentEpic = ${epicKey} OR parent = ${epicKey}`,
+    maxResults: 100,
+    nextPageToken,
+  });
+  const page = await response.json();
+
+  return page.nextPageToken
+    ? [
+        ...page.issues,
+        ...(await getEpicIssues(epicKey, fields, page.nextPageToken)),
+      ]
+    : page.issues;
 };
 
 const isEpic = (issue: Issue): boolean =>
