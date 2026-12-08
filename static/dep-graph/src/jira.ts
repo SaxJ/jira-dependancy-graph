@@ -28,6 +28,7 @@ interface Issue {
   key: string;
   fields: {
     status: IssueStatus;
+    issuetype: { name: string };
     issuelinks: IssueLink[];
   };
 }
@@ -219,43 +220,37 @@ const bulkFetch = async (keys: string[]): Promise<Issue[]> => {
 const getIssues = async (keys: string[]): Promise<Issue[]> =>
   (await Promise.all(chunk(keys, 100).map(bulkFetch))).flat();
 
-const issueIsEpic = async (key: string): Promise<boolean> => {
-  const issueResponse = await requestJira(
-    `/rest/api/3/issue/${key}?fields=issuetype`,
-  );
-  const issue = await issueResponse.json();
-  return issue.fields.issuetype.name === "Epic";
-};
+const isEpic = (issue: Issue): boolean =>
+  issue.fields.issuetype.name === "Epic";
 
-const traverseIssues = async (rootKey: string): Promise<Issue[]> => {
+const traverseIssues = async (roots: Issue[]): Promise<Issue[]> => {
   const visit = async (
-    frontier: string[],
+    frontier: Issue[],
     seen: Set<string>,
     found: Issue[],
   ): Promise<Issue[]> => {
-    const next = [...new Set(frontier)].filter((k) => !seen.has(k));
+    const next = [
+      ...new Set(frontier.flatMap((i) => issueLinks(i).map((l) => l.other))),
+    ].filter((k) => !seen.has(k));
     if (next.length === 0) {
       return found;
     }
 
     const fetched = await getIssues(next);
 
-    return visit(
-      fetched.flatMap((i) => issueLinks(i).map((l) => l.other)),
-      new Set([...seen, ...next]),
-      [...found, ...fetched],
-    );
+    return visit(fetched, new Set([...seen, ...next]), [...found, ...fetched]);
   };
 
-  return visit([rootKey], new Set(), []);
+  return visit(roots, new Set(roots.map((i) => i.key)), roots);
 };
 
 export const makeGraph = async (
   rootKey: string,
 ): Promise<ElementsDefinition> => {
-  const issues = (await issueIsEpic(rootKey))
+  const roots = await getIssues([rootKey]);
+  const issues = roots.some(isEpic)
     ? await getEpicIssues(rootKey)
-    : await traverseIssues(rootKey);
+    : await traverseIssues(roots);
 
   return toElements(
     issues.map((i) => parseIssue(i, rootKey)),
