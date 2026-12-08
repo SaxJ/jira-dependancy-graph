@@ -51,6 +51,8 @@ export interface ParsedIssue {
   isRoot: boolean;
 }
 
+const BLOCKS = "Blocks";
+
 const parseLink = (root: string, link: IssueLink): ParsedLink | undefined => {
   const other = link.inwardIssue ?? link.outwardIssue;
 
@@ -123,7 +125,7 @@ const criticalEdges = (
   return longestPath(
     edges.filter(
       (e) =>
-        e.data.label === "Blocks" &&
+        e.data.label === BLOCKS &&
         !done.has(e.data.source) &&
         !done.has(e.data.target),
     ),
@@ -247,7 +249,11 @@ const traverseIssues = async (
   ): Promise<Issue[]> => {
     const next = [
       ...new Set(
-        frontier.flatMap((i) => issueLinks(i).map((l) => l.other.key)),
+        frontier.flatMap((i) =>
+          issueLinks(i)
+            .filter((l) => l.type === BLOCKS)
+            .map((l) => l.other.key),
+        ),
       ),
     ].filter((k) => !seen.has(k));
     if (next.length === 0) {
