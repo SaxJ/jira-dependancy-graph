@@ -24,6 +24,7 @@ interface LinkedIssue {
   key: string;
   fields: {
     status: IssueStatus;
+    issuetype?: { name: string };
   };
 }
 
@@ -46,6 +47,7 @@ interface ParsedLink {
 export interface ParsedIssue {
   key: string;
   status: string;
+  type: string;
   colour: string;
   flagged: boolean;
   isRoot: boolean;
@@ -77,6 +79,7 @@ const isFlagged = (issue: LinkedIssue): boolean =>
 const parseIssue = (issue: LinkedIssue, rootKey: string): ParsedIssue => ({
   key: issue.key,
   status: issue.fields.status.name,
+  type: issue.fields.issuetype?.name ?? "",
   colour: issue.fields.status.statusCategory?.colorName ?? "",
   flagged: isFlagged(issue),
   isRoot: issue.key === rootKey,

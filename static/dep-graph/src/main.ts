@@ -16,6 +16,17 @@ const statusTokens: Record<string, [string, string]> = {
   green: ["--ds-background-accent-green-subtler", "#baf3db"],
 };
 
+const typeTokens: Record<string, [string, string]> = {
+  epic: ["--ds-border-accent-purple", "#8f7ee7"],
+  story: ["--ds-border-accent-green", "#22a06b"],
+  bug: ["--ds-border-accent-red", "#e2483d"],
+  task: ["--ds-border-accent-blue", "#1d7afc"],
+  subtask: ["--ds-border-accent-teal", "#1d9aaa"],
+};
+
+const typeKey = (node: NodeSingular): string =>
+  String(node.data("type")).toLowerCase().replace(/[^a-z]/g, "");
+
 const nodeLabel = (node: NodeSingular): string =>
   [
     `${node.data("flagged") ? "🚩 " : ""}${node.id()}`,
@@ -29,6 +40,12 @@ const buildStyle = (): cytoscape.StylesheetJson => {
   const border = token("--ds-border-bold", "#8590a2");
   const statusColours = Object.fromEntries(
     Object.entries(statusTokens).map(([k, [name, fallback]]) => [
+      k,
+      token(name, fallback),
+    ]),
+  );
+  const typeColours = Object.fromEntries(
+    Object.entries(typeTokens).map(([k, [name, fallback]]) => [
       k,
       token(name, fallback),
     ]),
@@ -50,8 +67,8 @@ const buildStyle = (): cytoscape.StylesheetJson => {
         padding: "10px",
         "background-color": (n: NodeSingular) =>
           statusColours[n.data("colour")] ?? defaultColour,
-        "border-width": 1,
-        "border-color": border,
+        "border-width": (n: NodeSingular) => (typeColours[typeKey(n)] ? 2 : 1),
+        "border-color": (n: NodeSingular) => typeColours[typeKey(n)] ?? border,
       },
     },
     {
